@@ -15,7 +15,6 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}
 
 jobs:
   version:
@@ -63,7 +62,9 @@ jobs:
       - name: Image tags
         id: tags
         run: |
-          image="${IMAGE_PREFIX}/${{ matrix.image }}"
+          # GHCR/Docker repository names must be lowercase; github.repository_owner is not.
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/${owner}/${{ matrix.image }}"
           version="${{ needs.version.outputs.mem0_version }}"
           {
             echo "tags<<EOF"
