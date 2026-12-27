@@ -1,0 +1,102 @@
+# TrueNAS SCALE custom app (Install via YAML).
+# TrueNAS cannot build images; this stack pulls the GHCR images from this repo.
+#
+# Before deploying:
+#   1. Create host paths under /mnt/Storage_1/mem0/{postgres,history}
+#   2. Copy .env.example values into the TrueNAS env editor (or a .env next to this file)
+#   3. Make GHCR packages public, or add a GHCR registry login in TrueNAS Apps settings
+#
+# MCP:
+#   Streamable HTTP  http://<host>:8080/mcp
+#   SSE              http://<host>:8080/sse/sse
+# Both require Authorization: Bearer $MCP_AUTH_TOKEN
+
+name: mem0
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    shm_size: 128mb
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+    volumes:
+      - ${MEM0_DATA_DIR:-/mnt/Storage_1/mem0}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -d ${POSTGRES_DB:-postgres} -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # Intentionally unpublished: only the API and MCP containers talk to Postgres.
+
+  mem0:
+    image: ${MEM0_API_IMAGE:-ghcr.io/boyak/mem0-api:2.2.1}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${MEM0_API_PORT:-8888}:8000"
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_COLLECTION_NAME: ${POSTGRES_COLLECTION_NAME:-memories}
+      APP_DB_NAME: ${APP_DB_NAME:-mem0_app}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY}
+      AUTH_DISABLED: ${AUTH_DISABLED:-false}
+      DASHBOARD_URL: ${DASHBOARD_URL:-http://localhost:3000}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      MEM0_DEFAULT_LLM_MODEL: ${MEM0_DEFAULT_LLM_MODEL:-gpt-6-luna}
+      MEM0_DEFAULT_EMBEDDER_MODEL: ${MEM0_DEFAULT_EMBEDDER_MODEL:-text-embedding-3-small}
+      MEM0_TELEMETRY: ${MEM0_TELEMETRY:-false}
+      HISTORY_DB_PATH: /app/history/history.db
+    volumes:
+      - ${MEM0_DATA_DIR:-/mnt/Storage_1/mem0}/history:/app/history
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/auth/setup-status"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  mem0-dashboard:
+    image: ${MEM0_DASHBOARD_IMAGE:-ghcr.io/boyak/mem0-dashboard:2.2.1}
+    restart: unless-stopped
+    depends_on:
+      mem0:
+        condition: service_healthy
+    ports:
+      - "${MEM0_DASHBOARD_PORT:-3000}:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8888}
+      API_INTERNAL_URL: http://mem0:8000
+      NEXT_PUBLIC_INSTANCE_NAME: ${NEXT_PUBLIC_INSTANCE_NAME:-Mem0}
+
+  mem0-mcp:
+    image: ${MEM0_MCP_IMAGE:-ghcr.io/boyak/mem0-mcp:2.2.1}
+    restart: unless-stopped
+    depends_on:
+      mem0:
+        condition: service_healthy
+    ports:
+      - "${MEM0_MCP_PORT:-8080}:8080"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8080"
+      MEM0_BASE_URL: http://mem0:8000
+      MEM0_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY}
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:?Set MCP_AUTH_TOKEN}
+      MEM0_DEFAULT_USER_ID: ${MEM0_DEFAULT_USER_ID:-default}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 8

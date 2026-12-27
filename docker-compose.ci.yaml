@@ -1,0 +1,64 @@
+name: mem0-ci
+
+services:
+  mock-openai:
+    image: python:3.12-slim
+    command: ["python", "/mock_openai.py"]
+    volumes:
+      - ./scripts/mock_openai.py:/mock_openai.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8089/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ci-postgres-password
+      POSTGRES_DB: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -d postgres -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  mem0:
+    image: mem0-api:ci
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mock-openai:
+        condition: service_healthy
+    ports:
+      - "8888:8000"
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ci-postgres-password
+      APP_DB_NAME: mem0_app
+      JWT_SECRET: ci-jwt-secret-value-not-for-prod
+      ADMIN_API_KEY: ci-admin-api-key-01
+      AUTH_DISABLED: "false"
+      DASHBOARD_URL: http://localhost:3000
+      OPENAI_API_KEY: sk-mock
+      OPENAI_BASE_URL: http://mock-openai:8089/v1
+      MEM0_DEFAULT_LLM_MODEL: gpt-6-luna
+      MEM0_DEFAULT_EMBEDDER_MODEL: text-embedding-3-small
+      MEM0_TELEMETRY: "false"
+
+  mem0-mcp:
+    image: mem0-mcp:ci
+    depends_on:
+      mem0:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      MEM0_BASE_URL: http://mem0:8000
+      MEM0_API_KEY: ci-admin-api-key-01
+      MCP_AUTH_TOKEN: ci-mcp-token-change-me
+      MEM0_DEFAULT_USER_ID: smoke
