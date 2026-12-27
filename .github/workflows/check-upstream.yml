@@ -1,0 +1,66 @@
+name: Check upstream Mem0 release
+
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare pinned version with latest Python SDK release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pinned=$(tr -d '[:space:]' < VERSION)
+          latest=$(gh api repos/mem0ai/mem0/releases --paginate \
+            --jq '[.[] | select(.draft==false and .prerelease==false) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0]')
+          latest=${latest#v}
+          echo "pinned=${pinned}"
+          echo "latest=${latest}"
+          if [ -z "$latest" ]; then
+            echo "No matching upstream release found" >&2
+            exit 1
+          fi
+          if [ "$pinned" = "$latest" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "latest=${latest}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open a bump pull request
+        if: steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          latest="${{ steps.check.outputs.latest }}"
+          branch="bump-mem0-${latest}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          printf '%s\n' "$latest" > VERSION
+          sed -i "s/ghcr.io\\/boyak\\/mem0-\\(api\\|dashboard\\|mcp\\):[0-9.]*/ghcr.io\\/boyak\\/mem0-\\1:${latest}/g" docker-compose.yaml .env.example
+          git add VERSION docker-compose.yaml .env.example
+          git commit -m "Bump upstream Mem0 to v${latest}"
+          git push -u origin "$branch"
+          gh pr create --title "Bump upstream Mem0 to v${latest}" --body "$(cat <<EOF
+          Automated bump from the scheduled upstream check.
+
+          - Previous pin: see VERSION on main
+          - New pin: v${latest}
+
+          After merge, GitHub Actions rebuilds and publishes:
+          - ghcr.io/boyak/mem0-api:${latest}
+          - ghcr.io/boyak/mem0-dashboard:${latest}
+          - ghcr.io/boyak/mem0-mcp:${latest}
+          EOF
+          )"
